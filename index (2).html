@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minsu</title>
+<style>
+:root{color-scheme:light;--bg:#eef3f6;--card:#fff;--ink:#14242e;--soft:#536873;--accent:#0b6e75;--on:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101b22;--card:#1a2a34;--ink:#e8f0f3;--soft:#9db2bd;--accent:#63c7c4;--on:#07262a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
+header,form,main{width:100%;max-width:720px;margin:0 auto;padding:12px 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+h1{margin:0;font:700 1.8rem Georgia,serif}
+main{flex:1;overflow-y:auto}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 14px}
+.you{background:var(--accent);color:var(--on);padding:10px 14px;border-radius:16px 16px 4px 16px;margin-left:15%}
+.bot{background:var(--card);padding:12px 14px;border-radius:4px 16px 16px 16px}
+.src{display:block;color:var(--accent);font-size:.9rem}
+form{display:flex;gap:8px}
+input,select,button{font:inherit;border-radius:10px;border:1px solid var(--soft);background:var(--card);color:var(--ink);padding:10px}
+input{flex:1;min-width:0}
+button{background:var(--accent);color:var(--on);border:0}
+button:disabled{opacity:.5}
+</style>
+</head>
+<body>
+<header><h1>Minsu</h1><span id="status" role="status">Loading…</span></header>
+<main id="chat" aria-live="polite"><p class="msg bot">Ask me anything. I’ll check Wikipedia first and show you what I read.</p></main>
+<form id="form"><input id="q" placeholder="Ask Minsu a question" autocomplete="off" required><button id="send">Ask</button></form>
+<script type="module">
+import {pipeline, TextStreamer, env} from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1";
+env.backends.onnx.wasm.proxy = location.protocol.startsWith("http"); // background worker only on a web address
+let engine;
+const $ = id => document.getElementById(id);
+const history = [];
+
+function add(cls, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + cls;
+  el.textContent = text;
+  $("chat").append(el);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return el;
+}
+
+async function ask(messages, onText) {
+  let out = "";
+  const streamer = new TextStreamer(engine.tokenizer, {skip_prompt: true, skip_special_tokens: true,
+    callback_function: t => { out += t; onText?.(out); }});
+  const res = await engine(messages, {max_new_tokens: 250, do_sample: false, repetition_penalty: 1.15, streamer});
+  return res[0].generated_text.at(-1).content;
+}
+
+async function search(term) {
+  const p = new URLSearchParams({action: "query", generator: "search", gsrsearch: term, gsrlimit: 3,
+    prop: "extracts", exintro: 1, explaintext: 1, format: "json", origin: "*"});
+  const res = await fetch("https://en.wikipedia.org/w/api.php?" + p);
+  if (!res.ok) throw new Error("Wikipedia returned error " + res.status);
+  const data = await res.json();
+  return Object.values(data.query?.pages || {}).sort((a, b) => a.index - b.index);
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const q = $("q").value.trim();
+  if (!q || !engine) return;
+  $("q").value = "";
+  $("send").disabled = true;
+  add("you", q);
+  const box = add("bot", "Searching…");
+  try {
+    const term = q.replace(/\b(what|who|where|when|why|how|is|are|was|were|the|a|an|of|do|does|did|can|you|tell|me|about|please)\b/gi, " ").replace(/[?"]/g, "").trim();
+    const pages = await search(term || q);
+    const notes = pages.map(p => p.title + ": " + (p.extract || "").slice(0, 600)).join("\n\n");
+    box.textContent = "Reading…";
+    const answer = await ask([
+      {role: "system", content: "You are Minsu. Give a thorough, direct, honest answer with no filler. Base facts on the NOTES. If the notes do not answer the question, say so plainly and label anything from your own knowledge as unverified. Never invent facts or sources.\n\nNOTES:\n" + (notes || "Nothing found.")},
+      ...history.slice(-2), {role: "user", content: q}], text => {
+        box.textContent = text;
+        $("chat").scrollTop = $("chat").scrollHeight;
+      });
+    history.push({role: "user", content: q}, {role: "assistant", content: answer});
+    for (const p of pages) {
+      const a = document.createElement("a");
+      a.className = "src";
+      a.href = "https://en.wikipedia.org/?curid=" + p.pageid;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = "Searched: " + p.title;
+      box.append(a);
+    }
+  } catch (err) {
+    box.textContent = "That didn’t work: " + err.message + ". Check your internet connection or reload the page.";
+  }
+  $("send").disabled = false;
+};
+
+$("send").disabled = true;
+pipeline("text-generation", "HuggingFaceTB/SmolLM2-360M-Instruct", {dtype: "q4", device: "wasm",
+  progress_callback: p => { if (p.status === "progress") $("status").textContent = "Loading " + Math.round(p.progress) + "%"; }})
+  .then(e => { engine = e; $("status").textContent = "Ready"; $("send").disabled = false; })
+  .catch(err => { $("status").textContent = "Not loaded"; add("bot", "Minsu couldn’t start on this browser: " + err.message); });
+</script>
+</body>
+</html>
