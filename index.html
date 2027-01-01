@@ -28,13 +28,8 @@ button:disabled{opacity:.5}
 <header><h1>Minsu</h1><span id="status" role="status">Loading…</span></header>
 <main id="chat" aria-live="polite"><p class="msg bot">Ask me anything. I’ll check Wikipedia first and show you what I read.</p></main>
 <form id="form"><input id="q" placeholder="Ask Minsu a question" autocomplete="off" required><button id="send">Ask</button></form>
-<script type="module">
-import {pipeline, TextStreamer, env} from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1";
-env.backends.onnx.wasm.proxy = location.protocol.startsWith("http"); // background worker only on a web address
-let engine;
+<script>
 const $ = id => document.getElementById(id);
-const history = [];
-
 function add(cls, text) {
   const el = document.createElement("div");
   el.className = "msg " + cls;
@@ -44,18 +39,10 @@ function add(cls, text) {
   return el;
 }
 
-async function ask(messages, onText) {
-  let out = "";
-  const streamer = new TextStreamer(engine.tokenizer, {skip_prompt: true, skip_special_tokens: true,
-    callback_function: t => { out += t; onText?.(out); }});
-  const res = await engine(messages, {max_new_tokens: 250, do_sample: false, repetition_penalty: 1.15, streamer});
-  return res[0].generated_text.at(-1).content;
-}
-
 async function search(term) {
   const p = new URLSearchParams({action: "query", generator: "search", gsrsearch: term, gsrlimit: 3,
     prop: "extracts", exintro: 1, explaintext: 1, format: "json", origin: "*"});
-  const res = await fetch("https://en.wikipedia.org/w/api.php?" + p);
+  const res = await fetch("https://en.wikipedia.org/w/api.php?" + p, {signal: AbortSignal.timeout(8000)});
   if (!res.ok) throw new Error("Wikipedia returned error " + res.status);
   const data = await res.json();
   return Object.values(data.query?.pages || {}).sort((a, b) => a.index - b.index);
@@ -64,43 +51,32 @@ async function search(term) {
 $("form").onsubmit = async e => {
   e.preventDefault();
   const q = $("q").value.trim();
-  if (!q || !engine) return;
+  if (!q) return;
   $("q").value = "";
   $("send").disabled = true;
   add("you", q);
   const box = add("bot", "Searching…");
   try {
-    const term = q.replace(/\b(what|who|where|when|why|how|is|are|was|were|the|a|an|of|do|does|did|can|you|tell|me|about|please)\b/gi, " ").replace(/[?"]/g, "").trim();
+    const term = q.replace(/\b(who's|whos|what's|whats|what|who|where|when|why|how|is|are|was|were|the|a|an|of|do|does|did|can|you|tell|me|about|please)\b/gi, " ").replace(/[?"]/g, "").trim();
     const pages = await search(term || q);
-    const notes = pages.map(p => p.title + ": " + (p.extract || "").slice(0, 600)).join("\n\n");
-    box.textContent = "Reading…";
-    const answer = await ask([
-      {role: "system", content: "You are Minsu. Give a thorough, direct, honest answer with no filler. Base facts on the NOTES. If the notes do not answer the question, say so plainly and label anything from your own knowledge as unverified. Never invent facts or sources.\n\nNOTES:\n" + (notes || "Nothing found.")},
-      ...history.slice(-2), {role: "user", content: q}], text => {
-        box.textContent = text;
-        $("chat").scrollTop = $("chat").scrollHeight;
-      });
-    history.push({role: "user", content: q}, {role: "assistant", content: answer});
+    let text = (pages[0]?.extract || "").split("\n")[0];
+    if (text.length > 600) text = text.slice(0, text.lastIndexOf(" ", 600)) + "…";
+    box.textContent = text ? "From Wikipedia’s “" + pages[0].title + "”:\n\n" + text : "I found nothing on Wikipedia. Try a name or short topic in English.";
     for (const p of pages) {
       const a = document.createElement("a");
       a.className = "src";
       a.href = "https://en.wikipedia.org/?curid=" + p.pageid;
       a.target = "_blank";
       a.rel = "noopener";
-      a.textContent = "Searched: " + p.title;
+      a.textContent = "Read more: " + p.title;
       box.append(a);
     }
   } catch (err) {
-    box.textContent = "That didn’t work: " + err.message + ". Check your internet connection or reload the page.";
+    box.textContent = "That didn’t work: " + err.message + ". Check your internet connection and try again.";
   }
   $("send").disabled = false;
 };
-
-$("send").disabled = true;
-pipeline("text-generation", "HuggingFaceTB/SmolLM2-360M-Instruct", {dtype: "q4", device: "wasm",
-  progress_callback: p => { if (p.status === "progress") $("status").textContent = "Loading " + Math.round(p.progress) + "%"; }})
-  .then(e => { engine = e; $("status").textContent = "Ready"; $("send").disabled = false; })
-  .catch(err => { $("status").textContent = "Not loaded"; add("bot", "Minsu couldn’t start on this browser: " + err.message); });
+$("status").textContent = "Ready";
 </script>
 </body>
 </html>
